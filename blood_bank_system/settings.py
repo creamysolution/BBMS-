@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -69,17 +70,56 @@ TEMPLATES = [
 WSGI_APPLICATION = 'blood_bank_system.wsgi.application'
 
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': os.getenv('DB_NAME', 'blood_bank_db'),
-        'USER': os.getenv('DB_USER', 'root'),
-        'PASSWORD': os.getenv('DB_PASSWORD', ''),
-        'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-        'PORT': os.getenv('DB_PORT', '3306'),
-        'OPTIONS': {'charset': 'utf8mb4'},
+def _database_from_url(database_url: str) -> dict:
+    """Parse DATABASE_URL into a Django DATABASES['default'] config."""
+    parsed = urlparse(database_url)
+    scheme = parsed.scheme.split('+', 1)[0].lower()
+
+    if scheme in {'mysql', 'mariadb'}:
+        return {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': unquote(parsed.path.lstrip('/')),
+            'USER': unquote(parsed.username or ''),
+            'PASSWORD': unquote(parsed.password or ''),
+            'HOST': parsed.hostname or '',
+            'PORT': str(parsed.port or '3306'),
+            'OPTIONS': {'charset': 'utf8mb4'},
+        }
+
+    if scheme in {'sqlite', 'sqlite3'}:
+        db_name = parsed.path or '/tmp/vercel.sqlite3'
+        if db_name.startswith('/') and db_name != '/:memory:':
+            db_name = db_name[1:]
+        return {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': db_name,
+        }
+
+    raise ValueError(f'Unsupported DATABASE_URL scheme: {parsed.scheme}')
+
+
+IS_VERCEL = os.getenv('VERCEL') == '1'
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+
+if DATABASE_URL:
+    DATABASES = {'default': _database_from_url(DATABASE_URL)}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': os.getenv('DB_NAME', 'blood_bank_db'),
+            'USER': os.getenv('DB_USER', 'root'),
+            'PASSWORD': os.getenv('DB_PASSWORD', ''),
+            'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+            'PORT': os.getenv('DB_PORT', '3306'),
+            'OPTIONS': {'charset': 'utf8mb4'},
+        }
     }
-}
+
+if IS_VERCEL and not DATABASE_URL and not os.getenv('DB_HOST'):
+    raise RuntimeError(
+        'Database is not configured for Vercel. Set DATABASE_URL or DB_HOST/DB_NAME/DB_USER/DB_PASSWORD/DB_PORT.'
+    )
 
 import sys  # noqa: E402
 if 'test' in sys.argv:
@@ -123,7 +163,7 @@ MESSAGE_TAGS = {
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
